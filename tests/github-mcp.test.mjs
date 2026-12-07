@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { createRelay } from '../server.mjs';
-import { listGitHubRepos, readGitHubFile, writeGitHubFiles } from '../github-mcp.mjs';
+import { listGitHubFiles, listGitHubRepos, readGitHubFile, writeGitHubFiles } from '../github-mcp.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PARENT = 'a'.repeat(40);
@@ -62,6 +62,68 @@ test('GitHub reads stay on api.github.com and do not follow a redirect', async (
   });
   assert.match(redirected.error, /redirect/i);
   assert.equal(redirected.error.includes(token), false);
+});
+
+test('GitHub file listing resolves the default branch and returns sorted blobs only', async () => {
+  const token = 'ghp_testtoken';
+  const calls = [];
+  const result = await listGitHubFiles({
+    token, repo: 'owner/repo',
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      assert.equal(options.redirect, 'manual');
+      assert.equal(options.headers.Authorization, `Bearer ${token}`);
+      const data = url.endsWith('/repos/owner/repo')
+        ? { default_branch: 'feature/topic' }
+        : { truncated: false, tree: [
+            { path: 'z-last.js', type: 'blob', size: 12 },
+            { path: 'src', type: 'tree', size: 0 },
+            { path: 'a-first.js', type: 'blob', size: 7 }
+          ] };
+      return { status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data) };
+    }
+  });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, 'https://api.github.com/repos/owner/repo/git/trees/feature/topic?recursive=1');
+  assert.deepEqual(result, {
+    repo: 'owner/repo', branch: 'feature/topic',
+    files: [{ path: 'a-first.js', size: 7 }, { path: 'z-last.js', size: 12 }], truncated: false
+  });
+  assert.equal(JSON.stringify(result).includes(token), false);
+});
+
+test('GitHub file listing caps at 500, honors API truncation, and validates input/errors', async () => {
+  const blobTree = Array.from({ length: 503 }, (_, index) => ({ path: `file-${String(index).padStart(3, '0')}.txt`, type: 'blob', size: index }));
+  const fetchImpl = async url => ({
+    status: 200, headers: { get: () => null },
+    text: async () => JSON.stringify(url.endsWith('/repos/owner/repo')
+      ? { default_branch: 'main' }
+      : { truncated: false, tree: blobTree })
+  });
+  const capped = await listGitHubFiles({ repo: 'owner/repo', fetchImpl });
+  assert.equal(capped.files.length, 500);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.files.at(-1).path, 'file-499.txt');
+
+  let calls = 0;
+  const noRequest = async () => { calls += 1; throw new Error('must not request'); };
+  assert.match((await listGitHubFiles({ repo: '../repo', fetchImpl: noRequest })).error, /owner\/repo/);
+  assert.match((await listGitHubFiles({ token: 'bad token', repo: 'owner/repo', fetchImpl: noRequest })).error, /token/i);
+  assert.equal(calls, 0);
+
+  let step = 0;
+  const apiTruncated = await listGitHubFiles({ repo: 'owner/repo', fetchImpl: async () => {
+    step += 1;
+    return { status: 200, headers: { get: () => null }, text: async () => JSON.stringify(step === 1 ? { default_branch: 'main' } : { truncated: true, tree: [] }) };
+  } });
+  assert.equal(apiTruncated.truncated, true);
+
+  const redirected = await listGitHubFiles({ repo: 'owner/repo', fetchImpl: async () => ({ status: 302, headers: { get: () => 'https://evil.example' }, text: async () => '' }) });
+  assert.equal(redirected.status, 502);
+  assert.match(redirected.error, /redirect/i);
+  const missing = await listGitHubFiles({ repo: 'owner/repo', fetchImpl: async () => ({ status: 404, headers: { get: () => null }, text: async () => '{}' }) });
+  assert.equal(missing.status, 404);
+  assert.match(missing.error, /find/i);
 });
 
 test('a GitHub write opens a pull request and does not force the default branch', async () => {

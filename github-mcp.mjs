@@ -153,6 +153,32 @@ export async function listGitHubRepos({ token = '', query = '', fetchImpl } = {}
   return { items };
 }
 
+export async function listGitHubFiles({ token = '', repo, fetchImpl } = {}) {
+  const tokenError = githubTokenError(token);
+  if (tokenError) return { error: tokenError, status: 400 };
+  const parsedRepo = parseGitHubRepo(repo);
+  if (parsedRepo.error) return { error: parsedRepo.error, status: 400 };
+  const baseUrl = `https://api.github.com/repos/${encodeURIComponent(parsedRepo.owner)}/${encodeURIComponent(parsedRepo.repo)}`;
+  const repoInfo = await githubRequest(baseUrl, { token, fetchImpl });
+  if (repoInfo.error) return repoInfo;
+  const branch = String(repoInfo.data?.default_branch || '');
+  if (!branch || !/^[A-Za-z0-9._/-]{1,200}$/.test(branch)) {
+    return { error: 'GitHub did not name a default branch.', status: 502 };
+  }
+  const tree = await githubRequest(`${baseUrl}/git/trees/${encodeURIComponent(branch).replace(/%2F/g, '/')}?recursive=1`, { token, fetchImpl });
+  if (tree.error) return tree;
+  const blobs = (Array.isArray(tree.data?.tree) ? tree.data.tree : [])
+    .filter(item => item?.type === 'blob' && typeof item.path === 'string')
+    .map(item => ({ path: item.path, size: Number.isSafeInteger(item.size) && item.size >= 0 ? item.size : 0 }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  return {
+    repo: `${parsedRepo.owner}/${parsedRepo.repo}`,
+    branch,
+    files: blobs.slice(0, 500),
+    truncated: tree.data?.truncated === true || blobs.length > 500
+  };
+}
+
 export async function readGitHubFile({ token = '', repo, path, fetchImpl } = {}) {
   const tokenError = githubTokenError(token);
   if (tokenError) return { error: tokenError, status: 400 };

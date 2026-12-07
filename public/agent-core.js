@@ -74,11 +74,16 @@
       const query = typeof raw.query === 'string' ? raw.query.trim().slice(0, 200) : '';
       return { action: 'repos', query };
     }
+    if (raw.action === 'files') {
+      const repo = typeof raw.repo === 'string' ? raw.repo.trim() : '';
+      if (!repo || repo.length > 201) return null;
+      return { action: 'files', repo };
+    }
     if (raw.action === 'read') {
       const repo = typeof raw.repo === 'string' ? raw.repo.trim() : '';
       const filePath = typeof raw.path === 'string' ? raw.path.trim() : '';
       if (!repo || !filePath || repo.length > 201 || filePath.length > 400) return null;
-      return { action: 'read', repo, path: filePath };
+      return { action: 'read', repo, path: filePath, toSheet: raw.toSheet === true };
     }
     return null;
   }
@@ -131,10 +136,11 @@
   }
 
   function normalizeContextRequest(raw) {
-    if (!raw || typeof raw.sheet !== 'string' || typeof raw.range !== 'string') return null;
+    if (!raw || typeof raw.sheet !== 'string') return null;
     const sheet = raw.sheet.trim();
-    const range = raw.range.trim();
-    if (!sheet || !range || sheet.length > 31 || range.length > 32) return null;
+    if (!sheet || sheet.length > 31) return null;
+    const range = typeof raw.range === 'string' ? raw.range.trim() : '';
+    if (range.length > 32) return null;
     const offset = Number.isInteger(raw.offset) && raw.offset > 0 ? Math.min(raw.offset, 1_048_575) : 0;
     return { sheet, range, offset };
   }
@@ -388,14 +394,27 @@
       const crCol = profile.creditColumn != null ? resolveSpec(profile.creditColumn, header) : (check.columns?.length >= 3 ? check.columns[2] : findAlias(header, HEADER_ALIASES.credit)[0]);
       if (!keyCol || !drCol || !crCol || drCol === crCol) return needsUser(base, 'Key, debit and credit columns were not identified.');
       const groups = new Map();
+      const unreadable = [];
       for (const row of rows) {
         const key = String(row?.[keyCol - 1] ?? '').trim();
         if (!key) continue;
+        const drRaw = row?.[drCol - 1];
+        const crRaw = row?.[crCol - 1];
+        const drBlank = String(drRaw ?? '').trim() === '';
+        const crBlank = String(crRaw ?? '').trim() === '';
+        const dr = asNumber(drRaw);
+        const cr = asNumber(crRaw);
+        if ((dr == null && !drBlank) || (cr == null && !crBlank)) {
+          unreadable.push(key);
+          continue;
+        }
         const group = groups.get(key) || { dr: 0, cr: 0 };
-        group.dr += asNumber(row?.[drCol - 1]) || 0;
-        group.cr += asNumber(row?.[crCol - 1]) || 0;
+        group.dr += dr ?? 0;
+        group.cr += cr ?? 0;
         groups.set(key, group);
       }
+      if (unreadable.length) return needsUser(base, `Debit or credit is not a number for ${unreadable.slice(0, 8).join(', ')}. Text is not treated as zero.`);
+      if (!groups.size) return needsUser(base, 'No voucher groups were found. An empty journal is not a pass.');
       const tolerance = toleranceOf(check, profile);
       const open = [...groups.entries()]
         .filter(([, group]) => Math.abs(group.dr - group.cr) > tolerance)
@@ -407,19 +426,27 @@
       const otherValues = prior.values || [];
       const otherRows = bodyRows(otherValues, otherValues[0] || []);
       const colSpec = profile.amountColumn != null ? profile.amountColumn : (check.columns?.length === 1 ? check.columns[0] : null);
-      const colA = colSpec != null ? resolveSpec(colSpec, header) : null;
-      const colB = colSpec != null ? resolveSpec(colSpec, otherValues[0] || []) : null;
-      const rowDiff = rows.length - otherRows.length;
-      const details = [`rows ${rows.length} vs ${otherRows.length}`];
-      let delta = 0;
-      let ok = rowDiff === 0;
-      if (colA && colB) {
-        const totalA = columnTotal(rows, colA).total;
-        const totalB = columnTotal(otherRows, colB).total;
-        delta = Math.round((totalA - totalB) * 100) / 100;
-        details.push(`total ${totalA} vs ${totalB}`);
-        ok = ok && Math.abs(delta) <= toleranceOf(check, profile);
+      let colA = null;
+      let colB = null;
+      if (colSpec != null) {
+        colA = resolveSpec(colSpec, header);
+        colB = resolveSpec(colSpec, otherValues[0] || []);
+      } else {
+        const amounts = findAlias(header, HEADER_ALIASES.amount);
+        const otherAmounts = findAlias(otherValues[0] || [], HEADER_ALIASES.amount);
+        if (amounts.length === 1 && otherAmounts.length === 1) {
+          colA = amounts[0];
+          colB = otherAmounts[0];
+        }
       }
+      if (!colA || !colB) return needsUser(base, 'The amount column was not identified. Row counts alone are not a pass.');
+      const totalA = columnTotal(rows, colA);
+      const totalB = columnTotal(otherRows, colB);
+      if (!totalA.seen && !totalB.seen) return needsUser(base, 'The amount column was identified, but no numeric amounts were found. Text is not treated as zero.');
+      const rowDiff = rows.length - otherRows.length;
+      const delta = Math.round((totalA.total - totalB.total) * 100) / 100;
+      const details = [`rows ${rows.length} vs ${otherRows.length}`, `total ${totalA.total} vs ${totalB.total}`];
+      const ok = rowDiff === 0 && Math.abs(delta) <= toleranceOf(check, profile);
       return { ...base, status: ok ? 'PASS' : 'FAIL', before: String(otherRows.length), after: String(rows.length), difference: String(delta), details };
     }
     if (check.check === 'rowCount') {

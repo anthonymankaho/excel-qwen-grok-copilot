@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { extractDocx, extractPdf, extractWorkbook } from './extract-files.mjs';
 import { RELAY_BUILD, appendMemory, buildSkillContext, deleteSession, fetchGitHubSkill, installSkillFile, listSessions, listSkills, originAllowed, parseGitHubSkillSource, prepareChat, providerDelta, providerErrorMessage, qwenEndpointAllowed, readMemory, readSession, requestHostAllowed, resolveSkillsRoot, saveSkill, takeSseDataLines, writeSession } from './relay-core.mjs';
 import { LocalSourceMcp } from './mcp-connectors.mjs';
-import { githubTokenError, listGitHubRepos, readGitHubFile, writeGitHubFiles } from './github-mcp.mjs';
+import { githubTokenError, listGitHubFiles, listGitHubRepos, readGitHubFile, writeGitHubFiles } from './github-mcp.mjs';
 import { githubAccountStatus, githubAccountToken, startGithubWebLogin } from './github-account.mjs';
 import { commitGitFile, openGitFile, pullGitFile, pushGitBranch } from './git-workspace.mjs';
 
@@ -201,7 +201,7 @@ export function createRelay() {
       }
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/connectors/github/repos' || req.method === 'POST' && url.pathname === '/api/connectors/github/read' || req.method === 'POST' && url.pathname === '/api/connectors/github/write') {
+    if (req.method === 'POST' && ['/api/connectors/github/repos', '/api/connectors/github/files', '/api/connectors/github/read', '/api/connectors/github/write'].includes(url.pathname)) {
       try {
         const body = await readBody(req);
         let token = body.token == null || body.token === '' ? '' : body.token;
@@ -211,6 +211,8 @@ export function createRelay() {
         if (tokenError) return send(res, 400, { error: tokenError });
         const result = url.pathname.endsWith('/repos')
           ? await listGitHubRepos({ token, query: body.query })
+          : url.pathname.endsWith('/files')
+            ? await listGitHubFiles({ token, repo: body.repo })
           : url.pathname.endsWith('/read')
             ? await readGitHubFile({ token, repo: body.repo, path: body.path })
             : await writeGitHubFiles({ token, repo: body.repo, files: body.files, title: body.title, body: body.body, target: body.target });

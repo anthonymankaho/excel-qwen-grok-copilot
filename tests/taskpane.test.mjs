@@ -43,7 +43,7 @@ function fire(el, type, ev = {}) {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function makeSandbox({ selection, used, reply, seedKeys, cells, missingSheets, location, sheetNames, usedRanges, healthBuild, blockStorage, allowStorageAccess, officeStore, streamFailures = 0, prefs, extraStore, wordSelection, wordBody }) {
+function makeSandbox({ selection, used, reply, seedKeys, cells, missingSheets, location, sheetNames, usedRanges, healthBuild, blockStorage, allowStorageAccess, officeStore, streamFailures = 0, prefs, extraStore, wordSelection, wordBody, githubFileText, githubReadError, githubFilesResult }) {
   const els = new Map();
   const defaults = { provider: 'qwen', qwenModel: 'qwen4-max', qwenEndpoint: 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions' };
   const get = id => { if (!els.has(id)) { const el = makeElement(id); if (defaults[id]) el.value = defaults[id]; if (id === 'includeContext' || id === 'rememberKey') el.checked = true; els.set(id, el); } return els.get(id); };
@@ -129,7 +129,11 @@ function makeSandbox({ selection, used, reply, seedKeys, cells, missingSheets, l
     const grid = gridFor(sheetName, addr);
     cell.address = `${sheetName}!${addr}`;
     if (grid) {
-      Object.defineProperty(cell, 'values', { get: () => grid.values, configurable: true });
+      Object.defineProperty(cell, 'values', {
+        get: () => grid.values,
+        set: values => values.forEach((row, r) => row.forEach((value, c) => { target(sheetName, shiftAddress(addr, r, c)).values = [[value]]; })),
+        configurable: true
+      });
       Object.defineProperty(cell, 'formulas', { get: () => grid.formulas, configurable: true });
       cell.rowCount = grid.values.length;
       cell.columnCount = grid.values[0].length;
@@ -405,11 +409,14 @@ function makeSandbox({ selection, used, reply, seedKeys, cells, missingSheets, l
     fetch: async (url, opts) => {
       const body = opts?.body ? JSON.parse(opts.body) : null;
       calls.push({ url, body, headers: opts?.headers || {} });
-      if (url.endsWith('/api/health')) return { ok: true, status: 200, json: async () => ({ ok: true, build: healthBuild || '2026-11-26.3', configured: { qwen: true } }) };
+      if (url.endsWith('/api/health')) return { ok: true, status: 200, json: async () => ({ ok: true, build: healthBuild || '2026-12-03.2', configured: { qwen: true } }) };
       if (url.endsWith('/api/connectors/github/account')) return { ok: true, status: 200, json: async () => ({ connected: true, login: 'anthonymankaho', email: '' }) };
       if (url.endsWith('/api/connectors/github/connect')) return { ok: true, status: 200, json: async () => ({ connected: true, login: 'anthonymankaho', email: '' }) };
       if (url.endsWith('/api/connectors/github/repos')) return { ok: true, status: 200, json: async () => ({ items: [{ fullName: 'owner/repo', private: false, defaultBranch: 'main', description: '' }] }) };
-      if (url.endsWith('/api/connectors/github/read')) return { ok: true, status: 200, json: async () => ({ repo: body.repo, path: body.path, text: 'hello from GitHub', truncated: false }) };
+      if (url.endsWith('/api/connectors/github/files')) return { ok: true, status: 200, json: async () => githubFilesResult || ({ repo: body.repo, branch: 'main', files: [{ path: 'README.md', size: 12 }, { path: 'src/app.js', size: 42 }], truncated: false }) };
+      if (url.endsWith('/api/connectors/github/read')) return githubReadError
+        ? { ok: false, status: 400, json: async () => ({ error: githubReadError }) }
+        : { ok: true, status: 200, json: async () => ({ repo: body.repo, path: body.path, text: githubFileText ?? 'hello from GitHub', truncated: false }) };
       if (url.endsWith('/api/connectors/github/write')) return { ok: true, status: 200, json: async () => ({ ok: true, target: body.target, repo: body.repo, base: 'main', branch: body.target === 'default' ? 'main' : 'eqgc/test', commit: 'abc', prUrl: body.target === 'default' ? '' : 'https://github.com/owner/repo/pull/7', files: body.files.map(file => file.path) }) };
       if (url.endsWith('/api/git/open')) return { ok: true, status: 200, json: async () => ({ ok: true, repo: body.repo || 'C:\\repo', path: 'src/app.js', text: 'function hello() {}\n' }) };
       if (url.endsWith('/api/git/pull')) return { ok: true, status: 200, json: async () => ({ ok: true, repo: body.repo || 'C:\\repo', path: body.path, text: 'pulled line\n', summary: 'Already up to date.' }) };
@@ -459,7 +466,7 @@ const visible = el => el ? [el.textContent || '', ...(el.children || []).map(vis
 function savedAuditText(sb) {
   return sb.calls.filter(call => String(call.url).endsWith('/api/sessions/save')).map(call => JSON.stringify(call.body.audit || [])).join('\n');
 }
-async function boot(sb) { sb.officeCb({ host: 'Excel' }); await flush(); await flush(); }
+async function boot(sb, host = 'Excel') { sb.officeCb({ host }); await flush(); await flush(); }
 async function ask(sb, text) { sb.els('prompt').value = text; await fire(sb.els('composer'), 'submit'); await flush(); await flush(); }
 
 test('auto context: empty single cell falls back to used range, formulas included', async () => {
@@ -884,6 +891,70 @@ test('Plan mode shows the plan and writes only after Approve', async () => {
   assert.ok(sb.writes.some(w => w.cell === 'B2' && w.kind === 'value' && w.value === 99));
 });
 
+test('Excel questions list every tab and do not ask the user for a worksheet range', async () => {
+  const reply = { text: 'Noted.', model: 'm' };
+  const sb = makeSandbox({
+    selection: singleEmpty, used: usedSmall, reply,
+    sheetNames: ['GL', 'AR'],
+    cells: {
+      'GL!A1': { value: 'Debit' }, 'GL!B1': { value: 'Credit' },
+      'GL!A2': { value: 100 }, 'GL!B2': { value: 40 },
+      'AR!A1': { value: 'Customer' }, 'AR!B1': { value: 'Amount' }
+    },
+    usedRanges: {
+      GL: { address: "'GL'!A1:B2", rowCount: 2, columnCount: 2 },
+      AR: { address: "'AR'!A1:B2", rowCount: 2, columnCount: 2 }
+    }
+  });
+  await boot(sb);
+  sb.els('workMode').value = 'agent';
+  await ask(sb, 'review the ledger');
+  const sent = lastContent(sb);
+  assert.match(sent, /\[Excel workbook — all tabs\]/);
+  assert.match(sent, /sheet: GL \| used A1:B2/);
+  assert.match(sent, /sheet: AR \| used A1:B2/);
+  assert.match(sent, /Debit/);
+  assert.match(sent, /Customer/);
+  assert.match(sent, /Do not ask the user for a worksheet range/);
+  assert.equal(/request the exact range/.test(sent), false);
+});
+
+test('A sheet-only read uses that sheet used range', async () => {
+  const reply = { turns: [
+    'Read GL.\n```json\n{"contextRequest":{"sheet":"GL"},"decision":"CONTINUE"}\n```',
+    'Done.\n```json\n{"actions":[],"decision":"COMPLETE"}\n```'
+  ] };
+  const sb = makeSandbox({
+    selection: singleEmpty, used: usedSmall, reply,
+    sheetNames: ['GL'],
+    cells: { 'GL!A1': { value: 'Debit' }, 'GL!B1': { value: 'Credit' }, 'GL!A2': { value: 100 }, 'GL!B2': { value: 40 } },
+    usedRanges: { GL: { address: "'GL'!A1:B2", rowCount: 2, columnCount: 2 } }
+  });
+  await boot(sb);
+  sb.els('workMode').value = 'agent';
+  await ask(sb, 'show the journal');
+  assert.equal(chatCalls(sb).length, 2);
+  const fed = chatCalls(sb)[1].body.messages.at(-1).content;
+  assert.match(fed, /GL!A1:B2/);
+  assert.match(fed, /100/);
+  assert.equal(/not a valid A1 range/.test(fed), false);
+});
+
+test('A finance check without a worksheet range uses that sheet used range', async () => {
+  const reply = { text: 'Check the journal.\n```json\n{"plan":{"goal":"Balance the journal","finalValidation":[{"check":"debitEqualsCredit","sheet":"GL"}]},"actions":[],"decision":"COMPLETE"}\n```' };
+  const sb = makeSandbox({
+    selection: singleEmpty, used: usedSmall, reply,
+    sheetNames: ['GL'],
+    cells: { 'GL!A1': { value: 'Debit' }, 'GL!B1': { value: 'Credit' }, 'GL!A2': { value: 100 }, 'GL!B2': { value: 40 } },
+    usedRanges: { GL: { address: "'GL'!A1:B2", rowCount: 2, columnCount: 2 } }
+  });
+  await boot(sb);
+  sb.els('workMode').value = 'agent';
+  await ask(sb, 'review the ledger');
+  assert.match(visible(sb.els('conversation')), /FAIL debitEqualsCredit/);
+  assert.match(visible(sb.els('conversation')), /GL!A1:B2/);
+});
+
 test('Agent mode sends workbook metadata and holds a delete for approval', async () => {
   const reply = { text: 'I would remove that row.\n```json\n{"plan":{"goal":"Remove a blank row","mode":"agent","steps":[{"id":1,"objective":"Delete row 5","actionType":"edit","requiresApproval":true,"validation":"row count"}],"assumptions":[],"requiredInputs":[],"risks":["Deletes data"],"finalValidation":[]},"actions":[{"op":"deleteRows","sheet":"Sheet1","row":5,"count":1}],"decision":"COMPLETE"}\n```', model: 'm' };
   const sb = makeSandbox({ selection: singleEmpty, used: usedSmall, reply });
@@ -891,7 +962,7 @@ test('Agent mode sends workbook metadata and holds a delete for approval', async
   sb.els('workMode').value = 'agent';
   sb.els('directRevise').checked = true;
   await ask(sb, 'delete the blank row');
-  assert.match(lastContent(sb), /\[Excel workbook metadata\]/);
+  assert.match(lastContent(sb), /\[Excel workbook — all tabs\]/);
   assert.equal(lastContent(sb).includes('[=A1*2]'), false);
   assert.equal(sb.writes.some(w => w.kind === 'delete'), false);
   assert.match(visible(sb.els('conversation')), /Delete 1 row/);
@@ -1081,6 +1152,56 @@ test('An over-limit read is paged with offset until fully read, never reported a
   assert.match(fed, /fully read/);
   assert.equal(/No range was read/.test(fed), false);
   assert.equal(sb.writes.length, 0);
+});
+
+test('A range whose cell text is cut is not called fully read', async () => {
+  const cells = {};
+  for (let r = 1; r <= 20; r++) cells[`Wide!A${r}`] = { value: 'X'.repeat(500) };
+  const reply = {
+    model: 'm',
+    turns: [
+      'Reading.\n```json\n{"actions":[],"contextRequest":{"sheet":"Wide","range":"A1:A20"},"decision":"CONTINUE"}\n```',
+      'Done.\n```json\n{"actions":[],"decision":"COMPLETE"}\n```'
+    ]
+  };
+  const sb = makeSandbox({ selection: singleEmpty, used: usedSmall, reply, cells });
+  await boot(sb);
+  sb.els('workMode').value = 'agent';
+  sb.els('directRevise').checked = true;
+  await ask(sb, 'read the wide notes');
+  const fed = chatCalls(sb)[1].body.messages.at(-1).content;
+  assert.match(fed, /INCOMPLETE/);
+  assert.match(fed, /not fully read/);
+  assert.match(fed, /offset=15/);
+  assert.match(fed, /Row 15:/);
+  assert.equal(/Row 16:/.test(fed), false);
+  assert.equal(/The requested range is fully read/.test(fed), false);
+});
+
+test('A clipped attachment keeps the extract continuation line', async () => {
+  const sb = makeSandbox({ selection: singleEmpty, used: usedSmall, reply: { text: 'Ok.', model: 'm' } });
+  await boot(sb);
+  const body = `${'A'.repeat(20000)}\nCoverage: INCOMPLETE. Next page: 4.`;
+  const bytes = new TextEncoder().encode(body);
+  const picker = sb.els('attachmentPicker');
+  picker.files = [{ name: 'notes.txt', size: bytes.length, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }];
+  await fire(picker, 'change', { target: picker });
+  await flush();
+  const preview = sb.els('attachmentTextPreview').textContent;
+  assert.match(preview, /Next page: 4/);
+  assert.match(preview, /truncated/);
+  assert.ok(preview.length <= 26000);
+});
+
+test('Direct revise can insert at the Word cursor', async () => {
+  const reply = { text: 'Done.\n```json\n{"actions":[{"op":"insertText","text":"At the cursor.","where":"cursor"}]}\n```', model: 'm' };
+  const sb = makeSandbox({ selection: singleEmpty, used: usedSmall, reply });
+  sb.officeCb({ host: 'Word' });
+  await flush(); await flush();
+  sb.els('directRevise').checked = true;
+  await ask(sb, 'insert here');
+  assert.ok(sb.writes.some(w => w.kind === 'wordInsert' && w.where === 'End' && w.text === 'At the cursor.'));
+  assert.equal(sb.writes.some(w => w.kind === 'wordBody' && w.text === 'At the cursor.'), false);
 });
 
 test('A finance check aggregates the full requested range, not a 160-cell sample', async () => {
@@ -1448,6 +1569,103 @@ test('a GitHub write stays on the card until Write to GitHub is clicked', async 
   assert.match(visible(sb.els('conversation')), /pull\/7/);
   const sentToModel = sb.calls.filter(item => String(item.url).endsWith('/api/chat-stream')).map(item => JSON.stringify(item.body)).join('\n');
   assert.equal(sentToModel.includes(token), false);
+});
+
+test('GitHub files lists paths and teaches the agent the read and toSheet actions', async () => {
+  const sb = makeSandbox({
+    selection: singleEmpty,
+    used: usedSmall,
+    githubFilesResult: { repo: 'owner/repo', branch: 'main', files: [{ path: 'src/app.js', size: 42 }], truncated: false },
+    reply: { turns: [
+      '```json\n{"githubRequest":{"action":"files","repo":"owner/repo"},"decision":"CONTINUE"}\n```',
+      'Done.\n```json\n{"decision":"COMPLETE"}\n```'
+    ] }
+  });
+  await boot(sb);
+  sb.els('workMode').value = 'agent';
+  await ask(sb, 'list repository files');
+  const call = sb.calls.find(item => String(item.url).endsWith('/api/connectors/github/files'));
+  assert.equal(call.body.repo, 'owner/repo');
+  assert.equal(call.body.useAccount, true);
+  const modelMessages = JSON.stringify(chatCalls(sb).map(item => item.body.messages));
+  assert.match(modelMessages, /src\/app\.js \(42 bytes\)/);
+  assert.match(modelMessages, /toSheet/);
+  assert.equal(sb.calls.some(item => String(item.url).endsWith('/api/connectors/github/read')), false);
+});
+
+test('GitHub toSheet writes literal file lines to a deduplicated new worksheet without sending the body to Qwen', async () => {
+  const fileText = '=1+1\nconsole.log("BODY_SENTINEL")\n';
+  const sb = makeSandbox({
+    selection: singleEmpty,
+    used: usedSmall,
+    sheetNames: ['Sheet1', 'sample.js'],
+    githubFileText: fileText,
+    reply: { turns: [
+      '```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"src/sample.js","toSheet":true},"decision":"CONTINUE"}\n```',
+      'Done.\n```json\n{"decision":"COMPLETE"}\n```'
+    ] }
+  });
+  await boot(sb);
+  sb.els('workMode').value = 'agent';
+  await ask(sb, 'put sample.js on its own tab');
+  assert.ok(sb.writes.some(write => write.kind === 'addSheet' && write.name === 'sample.js (2)'));
+  assert.ok(sb.writes.some(write => write.sheet === 'sample.js (2)' && write.cell === 'A1' && write.kind === 'value' && write.value === '=1+1'));
+  assert.equal(sb.writes.some(write => write.sheet === 'sample.js (2)' && write.kind === 'formula'), false);
+  const chatPayloads = sb.calls.filter(item => String(item.url).endsWith('/api/chat-stream')).map(item => JSON.stringify(item.body)).join('\n');
+  assert.equal(chatPayloads.includes('BODY_SENTINEL'), false);
+  const transcript = visible(sb.els('conversation'));
+  assert.match(transcript, /sample\.js \(2\)/);
+  assert.match(transcript, /3 lines, \d+ characters\. Truncated: no/);
+  assert.equal(transcript.includes('BODY_SENTINEL'), false);
+  assert.match(chatPayloads, /3 lines, \d+ characters\. Truncated: false/);
+});
+
+test('GitHub toSheet is rejected in Word and names valid GitHub actions after a failed read', async () => {
+  const word = makeSandbox({
+    selection: singleEmpty,
+    used: usedSmall,
+    reply: { turns: [
+      '```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"README.md","toSheet":true},"decision":"CONTINUE"}\n```',
+      'Done.\n```json\n{"decision":"COMPLETE"}\n```'
+    ] }
+  });
+  await boot(word, 'Word');
+  word.els('workMode').value = 'agent';
+  await ask(word, 'put README on a tab');
+  assert.equal(word.calls.some(item => String(item.url).endsWith('/api/connectors/github/read')), false);
+  const wordMessages = JSON.stringify(chatCalls(word).map(item => item.body.messages));
+  assert.match(wordMessages, /available in Excel only/);
+  assert.equal(word.writes.some(write => write.kind === 'addSheet'), false);
+
+  const failed = makeSandbox({
+    selection: singleEmpty,
+    used: usedSmall,
+    githubReadError: 'Invalid GitHub file path.',
+    reply: { turns: [
+      '```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"."},"decision":"CONTINUE"}\n```',
+      'Done.\n```json\n{"decision":"COMPLETE"}\n```'
+    ] }
+  });
+  await boot(failed);
+  failed.els('workMode').value = 'agent';
+  await ask(failed, 'read repository root');
+  const failedMessages = JSON.stringify(chatCalls(failed).map(item => item.body.messages));
+  assert.match(failedMessages, /Valid actions: files .*read .*repos/);
+
+  const binary = makeSandbox({
+    selection: singleEmpty,
+    used: usedSmall,
+    reply: { turns: [
+      '```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"assets/logo.png","toSheet":true},"decision":"CONTINUE"}\n```',
+      'Done.\n```json\n{"decision":"COMPLETE"}\n```'
+    ] }
+  });
+  await boot(binary);
+  binary.els('workMode').value = 'agent';
+  await ask(binary, 'put logo.png on a tab');
+  assert.equal(binary.calls.some(item => String(item.url).endsWith('/api/connectors/github/read')), false);
+  assert.match(JSON.stringify(chatCalls(binary).map(item => item.body.messages)), /extension identifies a binary file/);
+  assert.equal(binary.writes.some(write => write.kind === 'addSheet'), false);
 });
 
 test('Github Account uses the signed-in login and a write does not put a token in the chat', async () => {

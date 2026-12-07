@@ -29,8 +29,8 @@ The composer shows the current **Agent round out of 25** and what Agent is doing
 
 ## 2. Asking and controlling context 發問與控制上下文
 
-- **Chat in Excel** sends a multi-cell selection. A single cell sends the used range of the active sheet. Formulas appear as `value [=formula]`.
-- **Plan and Agent** send workbook *metadata* first — workbook name, sheet names, used-range sizes, table names, selection address. Agent chooses the relevant sheets and ranges; the user does not set a technical scope.
+- **Excel, every mode** sends every worksheet: name, used range, headers, and a short sample. You do not type a worksheet range. A sheet larger than the sample is marked INCOMPLETE; Qwen pages the rest itself. A finance check may name only the sheet; the pane uses that sheet's used range. Formulas in a sample appear as `value [=formula]`. Excel 每個模式都會送出每一個工作表的名稱、已用範圍、表頭和短樣本。不用輸入工作表範圍。大於樣本的工作表標為 INCOMPLETE，由 Qwen 自己續讀。財務檢查可以只寫工作表名稱，窗格會用該表的已用範圍。
+- **Chat in Excel** also sends a multi-cell selection. A single cell still adds the used range of the active sheet. Chat 另外會送出多格選取；若只選一格，仍會加上作用中工作表的已用範圍。
 - **Profile a big sheet.** Agent can scan up to 2 million requested cells locally in 20,000-cell batches and send a compact profile: covered rows/columns, column counts, sample values, numeric sum/min/max and Excel error-value counts with sample addresses. The profile says **INCOMPLETE** if it reaches the cap. A column sum alone does not prove an accounting reconciliation; inspect the relevant rows and formulas.
 - **Word Chat** sends the selection; an empty selection sends the document body.
 - Press **Workbook** to open the context card. It shows the exact text being sent. **↻ Refresh** re-reads it. Press **Workbook** again to hide the card. 按 **Workbook** 打開上下文卡，它顯示即將送出的文字。**↻ Refresh** 會重讀。再按 **Workbook** 即隱藏。
@@ -40,8 +40,8 @@ The composer shows the current **Agent round out of 25** and what Agent is doing
 - **MCP** (desktop/local relay only): press **Connect** for Personal OneDrive; the system browser opens so you can sign in to your own personal Microsoft account and approve read-only access. The app owner configures the public Microsoft OAuth app ID once; colleagues do not enter it in Settings. Search results and snippets stay in the pane. **Review and add to chat** fetches the selected item as text and adds it to the attachment list; it is sent to Qwen only with your next question. The connector does not edit OneDrive files. No account email address is hardcoded or saved by the add-in. OneDrive review supports PDF, DOCX, XLSX/XLSM, HTML, TXT, MD, CSV, TSV, JSON, and XML, with the same coverage line as an attachment. While Share is on, Agent can search and then read one of those files. The hosted Excel-on-the-web pane does not support this connector.
 - OAuth access tokens are held in local relay memory, used in HTTPS requests to the selected source, and cleared when the relay stops; reconnect after a restart.
 - **Workbook** at the bottom opens WORKBOOK ACCESS on its own. It is not in the sidebar. Press the button again to hide it. The footer **Share** checkbox still controls whether workbook data is sent. 底部 **Workbook** 會獨立打開 WORKBOOK ACCESS，不在側欄。再按一次即隱藏。底部 **Share** 仍決定是否送出活頁簿資料。
-- **＋ Active sheet** is a Chat shortcut for the active Excel sheet on the next question only; it does not review every sheet in the workbook. For a whole-workbook review, ask Chat to "review the whole file": the pane scans every sheet for formula errors, profiles the ledgers, and computes per-voucher balance and export-vs-ledger checks, all read-only.
-- A truncation note means the read stopped at 150 rows × 30 columns, or 45,000 characters. Ask about a smaller range.
+- **＋ Active sheet** adds the active sheet's cell grid to the next Chat question. Every question already lists all tabs, so this button is not required to see the workbook. **＋ Active sheet** 會把作用中工作表的儲存格加進下一題 Chat。每一題已經列出全部工作表，所以不用靠這個按鈕才看得到整本活頁簿。
+- A truncation note means that sample stopped early. The sheet's used range is already known. Qwen pages the rest. You do not type a worksheet range. 截斷只代表樣本未含全部列。已用範圍已經知道，Qwen 會自己續讀。不用輸入工作表範圍。
 - **Enter** sends; **Shift+Enter** adds a line. Type the question yourself. The Summarize, Explain, Write formula, and Revise shortcuts are no longer on the pane. **Enter** 送出；**Shift+Enter** 換行。請自己輸入問題。這四個快捷按鈕已從窗格移除。
 - The send button becomes **Stop** while streaming. **New chat** clears history and the audit trail.
 - **Model**, in the composer and in Settings, is `auto`, `qwen4-max` (default), `qwen3.8-max`, or `qwen3.8-flash`. `auto` lets Qwen choose the model for that question. The choice is remembered on this PC. 作曲列與 Settings 的模型只此四個，預設 `qwen4-max`。`auto` 由 Qwen 為該題選擇模型。選擇會記在這部電腦。
@@ -72,7 +72,7 @@ The composer shows the current **Agent round out of 25** and what Agent is doing
 - **Hide/unhide** rows, columns and sheets
 - **Replace every match** on a sheet
 
-**In Word:** replace the selection, insert text at start or end, bold/italic on the selection, the styles Heading 1/2/3, Title and Normal, and **replace every match** in the whole document.
+**In Word:** replace the selection, insert text at the cursor or at the document start or end, bold/italic on the selection, the styles Heading 1/2/3, Title and Normal, and **replace every match** in the whole document. Cursor insert does not replace the selection.
 
 ### Example asks 範例提問
 
@@ -98,7 +98,9 @@ Even with **Direct on**, these are held for **Apply edits** / **Apply risky chan
 
 **Revision card** — lists every action written, or every action waiting for a click. `REVISED n CHANGES` means it wrote; `PROPOSED REVISION · APPLY WITH YOUR CLICK` means it did not. An older single-cell reply shows `sheet!cell: old → new`; `(empty)` means the cell was blank, `(sheet missing)` means nothing was written.
 
-**Validation card** — for finance work. Debit = credit uses the Debit and Credit headers, or the columns set under **Finance checks** in Settings. Default tolerance 0.01. If those columns are not identified the card says **NEEDS_USER** and does *not* call the difference a pass or a fail. Formula errors, blank required fields, duplicate keys and a moved amount fail when their columns are known; a changed row count is a warning.
+**Validation card** — for finance work. Debit = credit uses the Debit and Credit headers, or the columns set under **Finance checks** in Settings. Default tolerance 0.01. If those columns are not identified the card says **NEEDS_USER** and does *not* call the difference a pass or a fail. A voucher balance with no groups, or with text in the debit or credit column, is also **NEEDS_USER**; that text is not treated as zero. A cross-check does not pass on row count alone. Formula errors, blank required fields, duplicate keys and a moved amount fail when their columns are known; a changed row count is a warning. A range whose cell text was cut is marked INCOMPLETE and is not called fully read.
+
+**驗證卡** — 用於財務工作。借貸平衡使用 Debit 與 Credit 標題，或 Settings 裡 **Finance checks** 指定的欄。預設容差 0.01。找不到欄位時顯示 **NEEDS_USER**，不會把差額當成通過或失敗。沒有傳票組別，或借方／貸方是文字，同樣是 **NEEDS_USER**；文字不會被當成 0。交叉核對不會只因列數相同就通過。公式錯誤、空白必填欄、重複鍵及金額變動，在欄位已識別時會失敗；列數變動只是警告。儲存格文字被截斷的範圍會標明 INCOMPLETE，不會說已全部讀完。
 
 **Finance evidence card** — appears when a prompt or its supplied context is finance-related. It lists the workbook ranges and report/document lines sent to the model, then checks bracketed citations such as `[Sheet1!A1:C8]` or `[report.html:L0001-L0008]` against those locations. A match confirms only that the location was supplied; it does not prove that the location supports the claim. Agent validation cards show independently calculated checks and their source range. Chat prose arithmetic is not independently recalculated; when Chat requests finance checks, the pane calculates them over the full ranges and shows the same validation cards.
 
@@ -176,13 +178,13 @@ Also: message plus context over 50,000 characters is rejected; the Agent loop is
 
 The local relay binds to **127.0.0.1** and rejects any other Host or Origin. Workbook context and source contents are not sent to Qwen until you submit a question. Searching OneDrive sends the query to Microsoft Graph; previewing a result fetches its text to the local pane. The connector only searches and reads; it does not change OneDrive files.
 
-A question sends your prompt, the extracted text from selected attachments and reviewed cloud results, and (when enabled) workbook/document context to Qwen (the only provider). Original cloud files are not uploaded to Qwen; only the text you selected is included. Chat context includes cell values and formulas, or the Word selection/document text. In Excel, Plan and Agent start with workbook metadata and add a range only when a step asks. In Word, Plan and Agent send the open document. A quoted passage stays in that text when the document is long. **From the hosted pane, the same question also passes through Cloudflare.**
+A question sends your prompt, the extracted text from selected attachments and reviewed cloud results, and (when enabled) workbook/document context to Qwen (the only provider). Original cloud files are not uploaded to Qwen; only the text you selected is included. In Excel, Share on sends every worksheet's used range, headers, and a short sample. You do not supply a worksheet range. Chat also includes the selection. In Word, the open document is sent. A quoted passage stays in that text when the document is long. **From the hosted pane, the same question also passes through Cloudflare.**
 
 A provider key or signed-in account email is never written into the repository or the audit card. Provider API keys are sent to the local relay. Cloud OAuth tokens are held in local relay memory and used in HTTPS requests to the selected source. These credentials are not sent to Qwen. Keep provider keys and OAuth client secrets out of chat, files and commits; `cloud-oauth.json` holds only public app client IDs.
 
 本機 Relay 綁定 **127.0.0.1**，並拒絕其他 Host 或 Origin。工作簿內容和來源檔案文字不會在提交問題前傳給 Qwen。搜尋 OneDrive 會把搜尋字詞傳給 Microsoft Graph；預覽結果會把文字讀取到本機窗格。本機連接器只會搜尋／讀取，不會修改 OneDrive 檔案。
 
-提交問題後，提示、已選附件及雲端來源文字，以及（如已啟用）工作簿／文件上下文會傳給所選 Qwen provider。原始雲端檔案不會上傳到 Qwen；只有使用者選取的文字會加入問題。Excel Chat 上下文包括儲存格值及公式；Word 上下文包括選取文字或文件文字。在 Excel，Plan 和 Agent 先讀取工作簿中繼資料，只在步驟需要時再讀取範圍。在 Word，Plan 和 Agent 會送出開啟中的文件。文件很長時，引號裡的段落仍會保留。**使用網頁版增益集時，同一問題也會經 Cloudflare。**
+提交問題後，提示、已選附件及雲端來源文字，以及（如已啟用）工作簿／文件上下文會傳給所選 Qwen provider。原始雲端檔案不會上傳到 Qwen；只有使用者選取的文字會加入問題。在 Excel，Share 開啟時會送出每一個工作表的已用範圍、表頭和短樣本，不用先填工作表範圍。Chat 另含選取範圍。在 Word 會送出開啟中的文件。文件很長時，引號裡的段落仍會保留。**使用網頁版增益集時，同一問題也會經 Cloudflare。**
 
 Provider key 或登入帳戶電郵地址不會寫入 repository 或 audit card。Provider API key 會傳至本機 Relay。Cloud OAuth 權杖會保留於本機 Relay 記憶體，並透過 HTTPS 用於所選來源請求；不會傳給 Qwen。不要把 provider key 或 OAuth client secret 放入聊天、檔案或 commit；`cloud-oauth.json` 只存公開的 app client ID。
 
@@ -211,6 +213,21 @@ For relay, sideload and install problems see `SOP-INSTALL.md` §10.
 ---
 
 ## 12. Processing status · 處理狀態
+**2026-12-03 — Every Excel tab, no worksheet range.** Local build `2026-12-03.2`. With Share on, Chat, Plan, and Agent send every worksheet's name, used range, headers, and a short sample. You do not type a worksheet range. A larger sheet is INCOMPLETE until Qwen pages it. A finance check may name only the sheet; the pane uses that sheet's used range. `npm test` 164/164 and `npm run check` passed. Restart the local relay and reopen the pane. The hosted Worker was not deployed. Excel was not opened for a click-through.
+
+**2026-12-03 — 每個 Excel 工作表，不用工作表範圍。** 本機版本 `2026-12-03.2`。Share 開啟時，Chat、Plan、Agent 都會送出每個工作表的名稱、已用範圍、表頭和短樣本。不用輸入工作表範圍。較大的工作表會標 INCOMPLETE，由 Qwen 自己續讀。財務檢查可以只寫工作表名稱，窗格用該表的已用範圍。`npm test` 164/164 及 `npm run check` 通過。請重啟本機 relay 並重新開啟窗格。託管 Worker 沒有部署。未在 Excel 裡點選實測。
+
+**2026-12-03 — Finance checks and Word cursor insert.** Local build `2026-12-03.1`. A cross-check needs a numeric amount column. An empty voucher list, or text in debit or credit, is NEEDS_USER. A cut range read says INCOMPLETE. In Word, ask to insert at the cursor; that writes at the selection and does not replace it. Restart the local relay and reopen the pane. The hosted web pane was not updated.
+
+**2026-12-03 — 財務檢查及 Word 游標插入。** 本機版本 `2026-12-03.1`。交叉核對需要數字金額欄。沒有傳票，或借方／貸方是文字，會是 NEEDS_USER。被截斷的範圍讀取會顯示 INCOMPLETE。在 Word 可要求插在游標位置；文字寫在選取處，不會取代原文。請重啟本機 relay 並重新開啟窗格。託管網頁版沒有更新。
+
+**2026-12-03 — A cut read tells Agent where to continue.** Same build, pane only. When a sheet read is too long for one reply, the pane sends only whole rows and names the next `offset`. A clipped PDF or Excel attachment keeps the line that says which page or row comes next. Close and reopen the task pane. No relay restart.
+
+**2026-12-03 — 截斷的讀取會告訴 Agent 從哪裡續讀。** 同一版本，只改窗格。工作表一次讀不完時，窗格只送完整列，並寫出下一個 `offset`。被截斷的 PDF 或 Excel 附件會保留下一頁或下一列的那一行。請關閉並重新開啟工作窗格。不用重啟 relay。
+
+**2026-11-27 — GitHub file list and Excel import.** Local build `2026-11-27.1`. With Share on, ask Agent to list files in the selected repository. To place a text file in Excel, request that file on its own tab. The pane creates a sheet from the file name (adding a number if needed) and writes each line as literal text in column A. The code body stays out of the Qwen conversation. Common binary extensions, files over 64 KB, and lines over 32,767 characters cannot be imported. In-context reads are clipped at 30,000 characters. This feature is local-relay-only; the hosted web pane does not include GitHub MCP. Restart the local relay and reopen the pane.
+
+**2026-11-27 — GitHub 檔案清單及匯入 Excel。** 本機版本 `2026-11-27.1`。開啟 Share 後，可要求 Agent 列出已選 repo 的檔案。如要把文字檔放進 Excel，請要求將該檔放到獨立工作表。窗格會以檔名建立工作表（如名稱重複則加上序號），並將每行以純文字寫入 A 欄。程式碼內容不會送進 Qwen 對話。常見二進位副檔名、超過 64 KB 的檔案，以及超過 32,767 字元的單行均不能匯入。上下文讀取最多 30,000 字元。此功能只支援本機 relay；託管網頁版沒有 GitHub MCP。請重啟本機 relay 並重新開啟窗格。
 
 **2026-11-26 — Audit card hidden.** The pane no longer shows an AUDIT card after a question. The trail is still saved with the session. Close and reopen the task pane.
 

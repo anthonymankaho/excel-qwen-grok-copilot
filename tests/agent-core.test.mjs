@@ -37,6 +37,13 @@ test('routing is Qwen-only and never sends without a key', () => {
   assert.match(other.error, /Qwen only/);
 });
 
+test('a context request may name only the sheet and omit the range', () => {
+  const envelope = AgentCore.parseEnvelope('```json\n{"contextRequest":{"sheet":"GL"},"decision":"CONTINUE"}\n```');
+  assert.equal(envelope.contextRequest.sheet, 'GL');
+  assert.equal(envelope.contextRequest.range, '');
+  assert.equal(envelope.contextRequest.offset, 0);
+});
+
 test('a context request keeps a paging offset and normalizes invalid ones to zero', () => {
   const envelope = AgentCore.parseEnvelope('```json\n{"contextRequest":{"sheet":"G. GL 2026","range":"A1:AD41773","offset":2000},"decision":"CONTINUE"}\n```');
   assert.equal(envelope.contextRequest.offset, 2000);
@@ -130,6 +137,32 @@ test('groupBalance balances each voucher and crossCheck compares two ranges', ()
   assert.equal(crossOk.status, 'PASS');
   const crossUnread = AgentCore.evaluateGridCheck({ check: 'crossCheck' }, { values: [headers] }, { values: [], readError: 'gone' });
   assert.equal(crossUnread.status, 'NEEDS_USER');
+  const sameRowsNoAmount = AgentCore.evaluateGridCheck(
+    { check: 'crossCheck' },
+    { values: [['Voucher', 'Note'], ['GJ001', 'a'], ['GJ002', 'b']] },
+    { values: [['Voucher', 'Note'], ['GJ001', 'a'], ['GJ002', 'b']] }
+  );
+  assert.equal(sameRowsNoAmount.status, 'NEEDS_USER');
+  assert.match(sameRowsNoAmount.details[0], /amount column/i);
+  const amountHeader = AgentCore.evaluateGridCheck(
+    { check: 'crossCheck' },
+    { values: [['Voucher', 'Amount'], ['GJ001', 100], ['GJ002', 40]] },
+    { values: [['Voucher', 'Amount'], ['GJ001', 100], ['GJ002', 50]] }
+  );
+  assert.equal(amountHeader.status, 'FAIL');
+  assert.match(amountHeader.details.join(' '), /total 140 vs 150/);
+  const textAmounts = AgentCore.evaluateGridCheck(
+    { check: 'crossCheck', columns: [2] },
+    { values: [['Voucher', 'Amount'], ['GJ001', 'n/a']] },
+    { values: [['Voucher', 'Amount'], ['GJ001', 'n/a']] }
+  );
+  assert.equal(textAmounts.status, 'NEEDS_USER');
+  const emptyGroups = AgentCore.evaluateGridCheck({ check: 'groupBalance' }, { values: [headers] });
+  assert.equal(emptyGroups.status, 'NEEDS_USER');
+  assert.match(emptyGroups.details[0], /not a pass/i);
+  const textSides = AgentCore.evaluateGridCheck({ check: 'groupBalance' }, { values: [headers, ['GJ001', 'n/a', 'n/a']] });
+  assert.equal(textSides.status, 'NEEDS_USER');
+  assert.match(textSides.details[0], /not a number|not treated as zero/i);
   const scan = AgentCore.parseEnvelope('```json\n{"scanRequest":true,"decision":"CONTINUE"}\n```');
   assert.equal(JSON.stringify(scan.scanRequest), '{}');
 });
@@ -146,6 +179,15 @@ test('a OneDrive source request keeps search and one-file read, and drops a blan
   assert.equal(blank.sourceRequest, null);
   const github = AgentCore.parseEnvelope('```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"README.md"},"decision":"CONTINUE"}\n```');
   assert.equal(github.githubRequest.path, 'README.md');
+  const files = AgentCore.parseEnvelope('```json\n{"githubRequest":{"action":"files","repo":"owner/repo"},"decision":"CONTINUE"}\n```');
+  assert.equal(files.githubRequest.action, 'files');
+  assert.equal(files.githubRequest.repo, 'owner/repo');
+  const toSheet = AgentCore.parseEnvelope('```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"README.md","toSheet":true},"decision":"CONTINUE"}\n```');
+  assert.equal(toSheet.githubRequest.toSheet, true);
+  const malformedToSheet = AgentCore.parseEnvelope('```json\n{"githubRequest":{"action":"read","repo":"owner/repo","path":"README.md","toSheet":"yes"},"decision":"CONTINUE"}\n```');
+  assert.equal(malformedToSheet.githubRequest.toSheet, false);
+  const malformedFiles = AgentCore.parseEnvelope('```json\n{"githubRequest":{"action":"files","repo":""},"decision":"CONTINUE"}\n```');
+  assert.equal(malformedFiles.githubRequest, null);
   const write = AgentCore.parseEnvelope('```json\n{"githubWrite":{"repo":"owner/repo","title":"Update notes","files":[{"path":"README.md","content":"Hello"}]}}\n```');
   assert.equal(write.githubWrite.files.length, 1);
   assert.equal(write.githubWrite.files[0].content, 'Hello');

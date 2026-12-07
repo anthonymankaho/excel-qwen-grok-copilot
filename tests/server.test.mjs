@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createRelay, originAllowed, prepareChat, providerDelta, qwenEndpointAllowed, requestHostAllowed, takeSseDataLines } from '../server.mjs';
+import { setGithubAccountHooksForTests } from '../github-account.mjs';
 
 const qwenUrl = 'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1/chat/completions';
 const secrets = { qwen: 'sk-sp-testkey' };
@@ -29,6 +30,48 @@ test('relay accepts only the loopback host and same origin', () => {
   assert.equal(originAllowed(undefined, 3000), true);
   assert.equal(originAllowed('http://127.0.0.1:3000', 3000), true);
   assert.equal(originAllowed('http://evil.example', 3000), false);
+});
+
+test('GitHub files route uses the connected account token without returning it', async () => {
+  const token = 'gho_server_files_test';
+  setGithubAccountHooksForTests({
+    exec: async args => args[0] === 'auth' && args[1] === 'token'
+      ? { code: 0, stdout: `${token}\n`, stderr: '' }
+      : { code: 0, stdout: '{"login":"test-user"}', stderr: '' }
+  });
+  const previous = global.fetch;
+  global.fetch = async (url, options) => {
+    assert.equal(options.headers.Authorization, `Bearer ${token}`);
+    const data = url.endsWith('/repos/owner/repo')
+      ? { default_branch: 'main' }
+      : { truncated: false, tree: [{ path: 'README.md', type: 'blob', size: 12 }] };
+    return { status: 200, headers: { get: () => null }, text: async () => JSON.stringify(data) };
+  };
+  const { server } = createRelay();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const response = await rawRequest(port, { method: 'POST', path: '/api/connectors/github/files', body: { useAccount: true, repo: 'owner/repo' } });
+    assert.equal(response.status, 200);
+    assert.match(response.body, /README\.md/);
+    assert.match(response.body, /"branch":"main"/);
+    assert.equal(response.body.includes(token), false);
+  } finally {
+    setGithubAccountHooksForTests(null);
+    global.fetch = previous;
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('Excel agent is told not to ask the user for a worksheet range', () => {
+  const text = prepareChat({ provider: 'qwen', endpoint: qwenUrl, messages, mode: 'agent', host: 'excel' }, secrets).payload.messages[0].content;
+  assert.match(text, /Do not ask the user for a worksheet range/);
+  assert.match(text, /omit range/);
+});
+
+test('The Qwen action guide tells Word to insert at the cursor', () => {
+  const prepared = prepareChat({ provider: 'qwen', endpoint: qwenUrl, messages, host: 'word' }, secrets);
+  assert.match(prepared.payload.messages[0].content, /where is start, end, or cursor/);
 });
 
 test('Fast disables Qwen thinking; bad models and non-Qwen providers are rejected', () => {

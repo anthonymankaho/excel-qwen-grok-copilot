@@ -1,5 +1,5 @@
 const API = '';
-const PANE_BUILD = '2026-11-26.3'; // Must match relay-core RELAY_BUILD; a stale relay process is detected and reported.
+const PANE_BUILD = '2026-12-03.2'; // Must match relay-core RELAY_BUILD; a stale relay process is detected and reported.
 const CHAT_MODELS = ['auto', 'qwen4-max', 'qwen3.8-max', 'qwen3.8-flash'];
 const CHAT_EFFORTS = ['off', 'low', 'medium', 'high', 'xhigh'];
 const CONTEXT_CAP = 45_000; // Relay rejects messages over 50,000 chars; leave room for the prompt itself.
@@ -11,11 +11,14 @@ const ATTACHMENT_MAX_FILES = 3;
 const MAX_CONTEXT_ROWS = 150;
 const MAX_CONTEXT_COLS = 30;
 const READ_MAX_CELLS = 2000; // One read-back batch; larger requests are paged with contextRequest.offset, never silently trimmed.
+const TAB_SAMPLE_ROWS = 6; // Headers plus a few rows from every sheet. A larger sheet stays INCOMPLETE until paged.
+const TAB_HEADER_COLS = 40;
 const PROFILE_BATCH_CELLS = 20_000; // Profiles and finance checks scan the full requested range in batches; never claim more coverage than was read.
 const PROFILE_DISTINCT = 12; // Sample values shown per column; enough to identify a grouping field.
 const PROFILE_DISTINCT_CAP = 5000;
 const CELL_CHAR_LIMIT = 32767;
-const FINANCE_EVIDENCE_INSTRUCTION = `\n\n[Finance evidence rules — apply only when the request or supplied data is finance/accounting related. Keep the response in English and Traditional Chinese, with aligned concise sections: Conclusion / 結論; Verified facts / 已核實資料; Calculation checks / 計算檢查; Assumptions and missing information / 假設及缺漏。 Cite each material claim and amount to an exact supplied location: Excel [Sheet!A1] or [Sheet!A1:C8], Word [Selection:L0001-L0005], or report [filename:L0001-L0005]. Excel context identifies column letters and row numbers; attached text identifies line numbers and preserves HTML headings. Never invent a cell, line, period, currency, or value. If only workbook metadata was supplied, request the exact range before claiming a value is verified. Show calculation inputs, formula, result, and rounding/tolerance. Say when a calculation is model-generated and has not been independently recalculated by the add-in. Only call an add-in check PASS when its validation card says PASS; report FAIL, WARNING, or NEEDS_USER as shown. Keep assumptions separate from source facts and state when evidence is insufficient. For a whole-workbook review, structure the answer as: Conclusion / 結論; Passed checks / 已通過 (table); Exceptions by priority / 需處理 (issue, likely cause, recommended action, exact cells); Earlier open items / 原有未結事項; Suggested formulas / 建議公式; Next steps / 下一步 (offer fixes only after the user confirms). State which sheets and rows were covered. Do not change the required Agent JSON envelope.`;
+const GITHUB_BINARY_FILE = /\.(?:7z|aac|aiff?|apk|avi|bmp|bz2|class|doc|docx|dmg|dll|exe|flac|gif|gz|ico|jar|jpeg|jpg|m4a|mkv|mov|mp3|mp4|pdf|png|ppt|pptx|rar|so|tar|tif|tiff|wasm|webp|woff2?|xls|xlsx|xz|zip)$/i;
+const FINANCE_EVIDENCE_INSTRUCTION = `\n\n[Finance evidence rules — apply only when the request or supplied data is finance/accounting related. Keep the response in English and Traditional Chinese, with aligned concise sections: Conclusion / 結論; Verified facts / 已核實資料; Calculation checks / 計算檢查; Assumptions and missing information / 假設及缺漏。 Cite each material claim and amount to an exact supplied location: Excel [Sheet!A1] or [Sheet!A1:C8], Word [Selection:L0001-L0005], or report [filename:L0001-L0005]. Excel context identifies column letters and row numbers; attached text identifies line numbers and preserves HTML headings. Never invent a cell, line, period, currency, or value. Every worksheet is already listed with its used range. Do not ask the user for a worksheet range. Page unread rows with contextRequest and omit range. Do not treat a sample as the full sheet. Show calculation inputs, formula, result, and rounding/tolerance. Say when a calculation is model-generated and has not been independently recalculated by the add-in. Only call an add-in check PASS when its validation card says PASS; report FAIL, WARNING, or NEEDS_USER as shown. Keep assumptions separate from source facts and state when evidence is insufficient. For a whole-workbook review, structure the answer as: Conclusion / 結論; Passed checks / 已通過 (table); Exceptions by priority / 需處理 (issue, likely cause, recommended action, exact cells); Earlier open items / 原有未結事項; Suggested formulas / 建議公式; Next steps / 下一步 (offer fixes only after the user confirms). State which sheets and rows were covered. Do not change the required Agent JSON envelope.`;
 const KEY_STORE = 'eqgc.keys.v1';
 const HOSTED_KEY_STORE = 'eqgc.hosted.qwen-key.v1';
 const RISKY_FORMULA = /^=.*\b(?:WEBSERVICE|FILTERXML|RTD|REGISTER\.ID|CALL|DDE|INFO|HYPERLINK)\s*\(/i;
@@ -772,10 +775,43 @@ function annotateEvidenceLines(text) {
     .map((line, index) => `[L${String(index + 1).padStart(4, '0')}] ${line}`).join('\n');
 }
 
+function rangeEvidence(full, limit, page, sheet, asked) {
+  const span = `${sheet}!${asked}`;
+  const lines = String(full || '').split('\n');
+  let kept = '';
+  let rowsFit = 0;
+  let cut = false;
+  for (const line of lines) {
+    const next = kept ? `${kept}\n${line}` : line;
+    if (next.length > limit) { cut = true; break; }
+    kept = next;
+    if (/^Row \d+:/.test(line)) rowsFit += 1;
+  }
+  if (!cut) {
+    const consumed = page.skip + page.rows;
+    const window = `rows ${page.firstRow + page.skip}-${page.firstRow + consumed - 1}`;
+    const coverage = `\n[Coverage: ${consumed}/${page.totalRows} rows of ${span} read (${window}). ${consumed >= page.totalRows ? 'The requested range is fully read.' : `Send contextRequest with offset=${consumed} for the next chunk.`}]`;
+    return { text: full, cutNote: '', coverage };
+  }
+  if (rowsFit < 1) {
+    const coverage = `\n[Coverage: INCOMPLETE. No complete row of ${span} fit in the text budget at offset=${page.skip}. This range is not fully read. Request fewer columns. Do not advance offset past this row.]`;
+    return { text: full.slice(0, limit), cutNote: '\n[truncated: the read exceeded the context budget]', coverage };
+  }
+  const consumed = page.skip + rowsFit;
+  const window = `rows ${page.firstRow + page.skip}-${page.firstRow + consumed - 1}`;
+  const coverage = `\n[Coverage: INCOMPLETE. ${consumed}/${page.totalRows} complete rows of ${span} were sent (${window}). This range is not fully read. Send contextRequest with offset=${consumed} for the next chunk.]`;
+  return { text: kept, cutNote: '\n[truncated: the read exceeded the context budget]', coverage };
+}
+
 function trimContext(text, limit) {
   if (text.length <= limit) return { text, truncated: false };
   const marker = `\n[...truncated: ${text.length - limit} characters omitted; select a smaller range or attach fewer files]`;
+  const coverage = text.match(/\n(?:\[L\d+\] )?Coverage: INCOMPLETE[^\n]*$/);
   if (limit <= marker.length) return { text: text.slice(0, Math.max(0, limit)), truncated: true };
+  if (coverage && coverage[0].length + marker.length < limit) {
+    const headRoom = limit - marker.length - coverage[0].length;
+    return { text: text.slice(0, Math.max(0, headRoom)) + marker + coverage[0], truncated: true };
+  }
   return { text: text.slice(0, Math.max(0, limit - marker.length)) + marker, truncated: true };
 }
 
@@ -864,7 +900,11 @@ function attachmentContext() {
     let text = file.text;
     if (text.length > room) {
       const marker = `\n[truncated: ${text.length - room} characters omitted from this file]`;
-      text = room > marker.length ? text.slice(0, room - marker.length) + marker : marker.slice(0, room);
+      const coverage = text.match(/\n(?:\[L\d+\] )?Coverage: INCOMPLETE[^\n]*$/);
+      if (coverage && room > marker.length + coverage[0].length) {
+        const headRoom = room - marker.length - coverage[0].length;
+        text = text.slice(0, Math.max(0, headRoom)) + marker + coverage[0];
+      } else text = room > marker.length ? text.slice(0, room - marker.length) + marker : marker.slice(0, room);
     }
     out += header + text + footer;
   }
@@ -1085,7 +1125,7 @@ async function refreshContextCard() {
     }
     $('selectionName').textContent = ctx.address;
     $('selectionPreview').textContent = ctx.text;
-    $('contextHint').textContent = `Next question sends ${ctx.kind} · ${ctx.chars.toLocaleString()} chars${ctx.truncated ? ' · truncated' : ''}${ctx.kind === 'metadata' ? ' · Agent chooses ranges as needed' : ' · formulas included'}${fileNote}`;
+    $('contextHint').textContent = `Next question sends ${ctx.kind} · ${ctx.chars.toLocaleString()} chars${ctx.truncated ? ' · truncated' : ''}${ctx.kind === 'workbook' ? ' · every tab, no worksheet range' : ctx.kind === 'metadata' ? ' · Agent chooses ranges as needed' : ' · formulas included'}${fileNote}`;
   } catch (error) { toast(`Could not read workbook context: ${error.message}`); }
 }
 
@@ -1366,8 +1406,9 @@ function normalizeAction(raw) {
     if (op === 'replaceSelection' || op === 'insertText') {
       const text = typeof raw.text === 'string' && raw.text.length <= 8000 ? raw.text : null;
       if (text == null || !text.length) return null;
-      if (op === 'insertText' && raw.where != null && !['start', 'end'].includes(raw.where)) return null;
-      return { host: 'word', op, text, where: raw.where === 'start' ? 'start' : 'end' };
+      if (op === 'insertText' && raw.where != null && !['start', 'end', 'cursor'].includes(raw.where)) return null;
+      const where = raw.where === 'start' ? 'start' : raw.where === 'cursor' ? 'cursor' : 'end';
+      return { host: 'word', op, text, where };
     }
     if (op === 'formatSelection') {
       if (typeof raw.bold !== 'boolean' && typeof raw.italic !== 'boolean') return null;
@@ -1711,7 +1752,7 @@ function describeAction(action) {
   }
   if (action.op === 'tableColumn') return `Add column ${action.name} to table ${action.table}${action.formula ? ` = ${action.formula}` : ''}`;
   if (action.op === 'replaceSelection') return 'Replace the Word selection';
-  if (action.op === 'insertText') return `Insert text at the ${action.where} of the document`;
+  if (action.op === 'insertText') return action.where === 'cursor' ? 'Insert text at the Word cursor' : `Insert text at the ${action.where} of the document`;
   if (action.op === 'formatSelection') return 'Format the Word selection';
   if (action.op === 'styleSelection') return `Apply Word style ${action.style}`;
   return action.op;
@@ -1760,6 +1801,10 @@ async function applyExcelActions(actions) {
       }
       if (action.op === 'set') {
         const range = sheet.getRange(action.range);
+        if (action.literalText === true) {
+          range.values = action.grid;
+          continue;
+        }
         const cells = [];
         for (let r = 0; r < action.grid.length; r++) {
           for (let c = 0; c < action.grid[r].length; c++) {
@@ -2034,6 +2079,50 @@ async function applyExcelActions(actions) {
   });
 }
 
+async function writeGitHubTextToSheet(filePath, text, truncated = false) {
+  if (typeof Excel === 'undefined') throw new Error('Importing a GitHub file to a worksheet needs Excel.');
+  const source = String(text);
+  const lines = source.split(/\r\n|\n|\r/);
+  const longLine = lines.findIndex(line => line.length > CELL_CHAR_LIMIT);
+  if (longLine >= 0) throw new Error(`Line ${longLine + 1} exceeds Excel's 32,767-character cell limit.`);
+  if (lines.length > 1_048_576) throw new Error('The file has more lines than an Excel worksheet can hold.');
+
+  const fileName = String(filePath || '').split('/').at(-1) || 'GitHub file';
+  const base = fileName
+    .replace(/[\u0000-\u001f\u007f\[\]:*?\/\\]/g, '')
+    .replace(/^'+|'+$/g, '')
+    .trim()
+    .slice(0, 31) || 'GitHub file';
+  const existing = await Excel.run(async context => {
+    const sheets = context.workbook.worksheets;
+    sheets.load('items/name');
+    await context.sync();
+    return new Set((sheets.items || []).map(sheet => String(sheet.name || '').toLowerCase()));
+  });
+  let sheetName = base;
+  let suffix = 2;
+  while (existing.has(sheetName.toLowerCase())) {
+    const tail = ` (${suffix++})`;
+    sheetName = `${base.slice(0, 31 - tail.length)}${tail}`;
+  }
+
+  const range = `A1:A${lines.length}`;
+  const records = await applyExcelActions([
+    { op: 'addSheet', name: sheetName },
+    { op: 'set', sheet: sheetName, range, grid: lines.map(line => [line]), literalText: true }
+  ]);
+  // Keep the file body in the worksheet; the applied-change card receives only the sheet action.
+  renderAppliedCard([{ op: 'addSheet', name: sheetName }], records, 0);
+  const card = Array.from($('conversation')?.children || []).at(-1);
+  if (card) {
+    const note = document.createElement('div');
+    note.className = 'edit-note';
+    note.textContent = `Imported ${filePath}: ${lines.length} lines, ${source.length} characters. Truncated: ${truncated ? 'yes' : 'no'}.`;
+    card.append(note);
+  }
+  return { sheetName, lineCount: lines.length, charCount: source.length };
+}
+
 function cellAddress(range, rowOffset, colOffset) {
   const top = range.split(':')[0].match(/^([A-Z]+)(\d+)$/);
   return indexToColumn(columnIndex(top[1]) + colOffset) + (Number(top[2]) + rowOffset);
@@ -2132,6 +2221,9 @@ async function applyWordActions(actions) {
       if (action.op === 'replaceSelection') {
         undo.push({ host: 'word', op: 'replaceSelection', text: selection.text || '' });
         selection.insertText(action.text, 'Replace');
+      } else if (action.op === 'insertText' && action.where === 'cursor') {
+        selection.insertText(action.text, 'End');
+        undo.push({ host: 'word', op: 'removeText', text: action.text });
       } else if (action.op === 'insertText') {
         context.document.body.insertText(action.text, action.where === 'start' ? 'Start' : 'End');
         undo.push({ host: 'word', op: 'removeText', text: action.text });
@@ -2385,7 +2477,7 @@ async function renderEditsCard(edits, skipped) {
 function dedupContext(messages, freshCount = 1) {
   // Older turns keep their prose only; re-sending past workbook/file context multiplies input tokens each turn.
   return messages.map((m, i) => (m.role === 'user' && i < messages.length - freshCount)
-    ? { ...m, content: m.content.replace(/\n\n\[Attached file START:[^\]]+\][\s\S]*?\n\[Attached file END\]/g, '').replace(/\n\n\[(?:Excel (?:selection|used range|workbook metadata|range)|Word (?:selection|document|document outline))[^\]]*\]\n[\s\S]*$/, '') }
+    ? { ...m, content: m.content.replace(/\n\n\[Attached file START:[^\]]+\][\s\S]*?\n\[Attached file END\]/g, '').replace(/\n\n\[(?:Excel (?:selection|used range|workbook metadata|workbook — all tabs|range)|Word (?:selection|document|document outline))[^\]]*\]\n[\s\S]*$/, '') }
     : m);
 }
 
@@ -2579,10 +2671,131 @@ async function readWorkbookMeta() {
   });
 }
 
+function tabHeader(values) {
+  const row = (values && values[0]) || [];
+  const cells = row.slice(0, TAB_HEADER_COLS).map(value => flatCell(value));
+  const text = cells.join(' | ');
+  return row.length > TAB_HEADER_COLS ? `${text} | …` : text;
+}
+
+function formatWorkbookTabs(view, limit) {
+  const intro = [
+    `workbook: ${view.workbook || '(unsaved)'}`,
+    `sheets: ${view.tabs.length}`,
+    view.selection ? `selection: ${view.selection}` : '',
+    'No worksheet range is required. Every tab is listed below. Do not ask the user for a worksheet range. To read more rows of one sheet, set contextRequest to {"sheet":"Name"} or {"sheet":"Name","offset":N} and omit range. The pane uses that sheet\'s used range.'
+  ].filter(Boolean).join('\n');
+  const lines = view.tabs.map(tab => {
+    if (!tab.used) return `sheet: ${tab.name} | empty`;
+    const headers = tab.headers ? ` | headers: ${tab.headers}` : '';
+    return `sheet: ${tab.name} | used ${tab.used} | rows ${tab.rows} | cols ${tab.cols}${headers} | ${tab.complete ? 'complete' : 'INCOMPLETE'}`;
+  });
+  const samples = view.tabs.filter(tab => tab.sample).map(tab => `sample ${tab.name}!${tab.sampleAddress}\n${tab.sample}`);
+  const partial = view.tabs.some(tab => tab.used && !tab.complete);
+  const incompleteCoverage = '\nCoverage: INCOMPLETE. Every listed tab includes its used range. Sample rows are not a full read of a large sheet. Page with contextRequest and omit range. Do not ask the user for a worksheet range.';
+  const completeCoverage = '\nCoverage: COMPLETE. Every tab used range in this workbook was included.';
+  const render = (sheetLines, sampleBlocks, cut) => {
+    const coverage = cut || partial ? incompleteCoverage : completeCoverage;
+    const sampleText = sampleBlocks.length ? `\n${sampleBlocks.join('\n')}` : '';
+    return `${intro}\n${sheetLines.join('\n')}${sampleText}${coverage}`;
+  };
+  let keptLines = lines.slice();
+  let keptSamples = samples.slice();
+  let text = render(keptLines, keptSamples, false);
+  while (text.length > limit && keptSamples.length) {
+    keptSamples.pop();
+    text = render(keptLines, keptSamples, true);
+  }
+  while (text.length > limit && keptLines.length > 1) {
+    keptLines.pop();
+    text = render(keptLines, [], true);
+  }
+  return text.length > limit ? text.slice(0, limit) : text;
+}
+
+async function sheetUsedRange(sheetName) {
+  return Excel.run(async context => {
+    const used = context.workbook.worksheets.getItem(sheetName).getUsedRangeOrNullObject();
+    used.load(['isNullObject', 'address']);
+    await context.sync();
+    if (used.isNullObject) return '';
+    return plainRange(used.address) || '';
+  });
+}
+
+async function readAllTabs(limit) {
+  return Excel.run(async context => {
+    const book = context.workbook;
+    book.load('name');
+    const sheets = book.worksheets;
+    sheets.load('items/name');
+    await context.sync();
+    state.workbookName = book.name || '';
+    const tabs = [];
+    for (const item of sheets.items || []) {
+      const name = item.name || 'Sheet';
+      const blank = { name, used: '', rows: 0, cols: 0, headers: '', sample: '', sampleAddress: '', complete: true };
+      try {
+        const worksheet = book.worksheets.getItem(name);
+        const used = worksheet.getUsedRangeOrNullObject?.();
+        if (!used) { tabs.push(blank); continue; }
+        used.load(['isNullObject', 'address', 'rowCount', 'columnCount']);
+        await context.sync();
+        const addr = used.isNullObject ? '' : plainRange(used.address);
+        if (!addr) { tabs.push(blank); continue; }
+        const size = rangeSize(addr);
+        const takeRows = Math.min(size.rows, TAB_SAMPLE_ROWS);
+        const takeCols = Math.min(size.cols, TAB_HEADER_COLS);
+        const sampleAddress = clampRange(addr, takeRows, takeCols);
+        const cells = worksheet.getRange(sampleAddress);
+        cells.load(['values', 'formulas']);
+        await context.sync();
+        const values = cells.values || [];
+        const formulas = cells.formulas || [];
+        const complete = takeRows >= size.rows && takeCols >= size.cols && values.length >= takeRows;
+        tabs.push({
+          name, used: addr, rows: Number(used.rowCount) || size.rows, cols: Number(used.columnCount) || size.cols,
+          headers: tabHeader(values), sample: values.length ? annotateRows(values, formulas, `${name}!${sampleAddress}`) : '',
+          sampleAddress, complete
+        });
+      } catch {
+        tabs.push({ ...blank, complete: false });
+      }
+    }
+    let selection = '';
+    const selected = book.getSelectedRange?.();
+    if (selected) {
+      selected.load(['address', 'rowCount', 'columnCount']);
+      await context.sync();
+      if (selected.address) selection = `${selected.address} rows ${selected.rowCount || ''} cols ${selected.columnCount || ''}`.trim();
+    }
+    const text = formatWorkbookTabs({ workbook: book.name || '(unsaved)', selection, tabs }, limit);
+    return {
+      header: '[Excel workbook — all tabs]',
+      text,
+      address: `All tabs · ${tabs.length} sheets`,
+      kind: 'workbook',
+      truncated: text.includes('Coverage: INCOMPLETE') || text.length >= limit,
+      chars: text.length
+    };
+  });
+}
+
 async function contextForMode(mode, limit = CONTEXT_CAP, question = '') {
   if (!state.officeReady || !$('includeContext').checked) return null;
   if (state.host === 'Word') return buildWordContext(limit, question);
-  if (mode === 'chat' || mode === 'legacy' || state.forceSheet) return buildContext(limit);
+  let book = null;
+  try { book = await readAllTabs(limit); } catch { book = null; }
+  if (mode === 'chat' || mode === 'legacy' || state.forceSheet) {
+    let local = null;
+    try { local = await buildContext(limit, question); } catch { local = null; }
+    if (book && local) {
+      const clipped = trimContext(`${book.text}\n\n${local.header}\n${local.text}`, limit);
+      return { header: book.header, text: clipped.text, address: book.address, kind: 'workbook', truncated: Boolean(book.truncated || local.truncated || clipped.truncated), chars: clipped.text.length };
+    }
+    return book || local;
+  }
+  if (book) return book;
   let ctx;
   try { ctx = await readWorkbookMeta(); }
   catch { ctx = await buildContext(limit); }
@@ -2841,8 +3054,24 @@ function usableChecks(plan) {
   return (plan?.finalValidation || []).map(check => {
     const sheet = normalizeSheet(check.sheet);
     const range = normalizeRange(check.range);
-    return sheet && range ? { ...check, sheet, range, otherSheet: normalizeSheet(check.otherSheet), otherRange: normalizeRange(check.otherRange) } : null;
+    return sheet ? { ...check, sheet, range, otherSheet: normalizeSheet(check.otherSheet), otherRange: normalizeRange(check.otherRange) } : null;
   }).filter(Boolean);
+}
+
+async function resolveCheckRanges(checks) {
+  const resolved = [];
+  for (const check of checks) {
+    let range = check.range;
+    let otherRange = check.otherRange;
+    if (!range) {
+      try { range = await sheetUsedRange(check.sheet); } catch { range = ''; }
+    }
+    if (check.otherSheet && !otherRange) {
+      try { otherRange = await sheetUsedRange(check.otherSheet); } catch { otherRange = ''; }
+    }
+    resolved.push({ ...check, range, otherRange });
+  }
+  return resolved;
 }
 
 async function routeForPrompt(text, mode) {
@@ -3255,7 +3484,7 @@ async function sendAgentPrompt(prompt, checkpoint = null) {
           outcome = 'Local relay required · 需要本機 relay';
           break;
         }
-        showAgentStatus(run?.round || 1, envelope.githubRequest.action === 'repos' ? 'Listing GitHub repositories · 列出 GitHub repo' : 'Reading GitHub file · 讀取 GitHub 檔案');
+        showAgentStatus(run?.round || 1, envelope.githubRequest.action === 'files' ? 'Listing GitHub files' : envelope.githubRequest.action === 'repos' ? 'Listing GitHub repositories · 列出 GitHub repo' : 'Reading GitHub file · 讀取 GitHub 檔案');
         try {
           if (envelope.githubRequest.action === 'repos') {
             const result = await api('connectors/github/repos', githubAuthBody({ query: envelope.githubRequest.query }));
@@ -3264,16 +3493,47 @@ async function sendAgentPrompt(prompt, checkpoint = null) {
             const label = envelope.githubRequest.query ? `GitHub repos matching "${envelope.githubRequest.query}"` : 'GitHub repositories';
             observe(`${label}.\n${lines.join('\n') || 'No repositories matched.'}\nNothing was written. To read one file, set githubRequest to {"action":"read","repo":"owner/repo","path":"README.md"}.`, label);
             state.audit.push(AgentCore.audit({ kind: 'context', address: label, chars: lines.join('\n').length }));
+          } else if (envelope.githubRequest.action === 'files') {
+            const result = await api('connectors/github/files', githubAuthBody({ repo: envelope.githubRequest.repo }));
+            const files = Array.isArray(result.files) ? result.files : [];
+            const lines = files.map((file, index) => `${index + 1}. ${file.path} (${file.size} bytes)`);
+            const label = `GitHub files in ${result.repo || envelope.githubRequest.repo}${result.branch ? ` (${result.branch})` : ''}`;
+            const truncation = result.truncated ? '\nThe listing is truncated at 500 files.' : '';
+            observe(`${label}.\n${lines.join('\n') || 'No files found.'}${truncation}\nTo put a file on its own tab, set githubRequest to {"action":"read","repo":"owner/repo","path":"...","toSheet":true}. To analyze a file in context, omit toSheet. Skip binary files; text-file imports are limited to 64 KB.`, label);
+            state.audit.push(AgentCore.audit({ kind: 'context', address: label, chars: lines.join('\n').length }));
           } else {
+            if (envelope.githubRequest.toSheet && state.host !== 'Excel') {
+              const message = 'toSheet is available in Excel only. No GitHub file was read or written; omit toSheet to review file text in context.';
+              observe(message);
+              state.audit.push(AgentCore.audit({ kind: 'blocked', reason: 'GitHub toSheet needs Excel' }));
+              if (interrupted()) return;
+              guard += 1;
+              continue;
+            }
+            if (envelope.githubRequest.toSheet && GITHUB_BINARY_FILE.test(envelope.githubRequest.path)) {
+              const message = `Skipped ${envelope.githubRequest.path}: this file extension identifies a binary file, and toSheet imports text files only. No file was read or written.`;
+              observe(message);
+              state.audit.push(AgentCore.audit({ kind: 'blocked', reason: 'GitHub binary file skipped' }));
+              if (interrupted()) return;
+              guard += 1;
+              continue;
+            }
             const result = await api('connectors/github/read', githubAuthBody({ repo: envelope.githubRequest.repo, path: envelope.githubRequest.path }));
-            const clipped = trimContext(String(result.text || ''), 8000);
             const label = `${envelope.githubRequest.repo}/${envelope.githubRequest.path}`;
-            const note = result.truncated || clipped.truncated ? '\nThe file was truncated.' : '';
-            observe(`GitHub file ${label}.\n\n${clipped.text}${note}`, label);
-            state.audit.push(AgentCore.audit({ kind: 'context', address: label, chars: clipped.text.length }));
+            if (envelope.githubRequest.toSheet) {
+              const imported = await writeGitHubTextToSheet(envelope.githubRequest.path, String(result.text || ''), result.truncated === true);
+              const note = result.truncated ? ' Source text was truncated by the relay.' : '';
+              observe(`GitHub file ${label} imported to new worksheet "${imported.sheetName}": ${imported.lineCount} lines, ${imported.charCount} characters. Truncated: ${result.truncated === true}.${note}`, label);
+              state.audit.push(AgentCore.audit({ kind: 'context', address: `${label} -> ${imported.sheetName}`, chars: imported.charCount }));
+            } else {
+              const clipped = trimContext(String(result.text || ''), 30_000);
+              const note = result.truncated || clipped.truncated ? '\nThe file was truncated.' : '';
+              observe(`GitHub file ${label}.\n\n${clipped.text}${note}`, label);
+              state.audit.push(AgentCore.audit({ kind: 'context', address: label, chars: clipped.text.length }));
+            }
           }
         } catch (error) {
-          observe(`No GitHub file was read: ${error.message}. Nothing was returned, so this is not a successful read.`);
+          observe(`The GitHub operation did not complete: ${error.message}. Valid actions: files (list repository files), read (one file; add toSheet:true to import it into a new Excel tab), repos (list repositories).`);
           state.audit.push(AgentCore.audit({ kind: 'blocked', reason: `github rejected: ${String(error.message || error).slice(0, 240)}` }));
         }
         if (interrupted()) return;
@@ -3338,7 +3598,13 @@ async function sendAgentPrompt(prompt, checkpoint = null) {
       if (envelope.contextRequest && !normalized.actions.length) {
         showAgentStatus(run?.round || 1, 'Reading workbook · 讀取活頁簿');
         const sheet = normalizeSheet(envelope.contextRequest.sheet);
-        const asked = normalizeRange(envelope.contextRequest.range);
+        let asked = normalizeRange(envelope.contextRequest.range);
+        let rangeFailure = '';
+        if (sheet && !asked && !envelope.contextRequest.range) {
+          try { asked = await sheetUsedRange(sheet); }
+          catch (error) { rangeFailure = String(error?.message || error).slice(0, 300); }
+          if (!asked && !rangeFailure) rangeFailure = `sheet "${sheet}" has no used range`;
+        }
         const page = asked ? pagedRange(asked, envelope.contextRequest.offset) : null;
         const range = page ? page.range : '';
         if (sheet && range) {
@@ -3354,10 +3620,10 @@ async function sendAgentPrompt(prompt, checkpoint = null) {
           }
           if (interrupted()) return;
           const full = annotateRows(grid.values, grid.formulas, `${sheet}!${range}`);
-          const text = full.slice(0, 8000);
-          const cut = full.length > text.length ? '\n[truncated: the read exceeded the context budget]' : '';
-          const consumed = page.skip + page.rows;
-          const coverage = `\n[Coverage: ${consumed}/${page.totalRows} rows of ${sheet}!${asked} read (rows ${page.firstRow + page.skip}-${page.firstRow + consumed - 1}). ${consumed >= page.totalRows ? 'The requested range is fully read.' : `Send contextRequest with offset=${consumed} for the next chunk.`}]`;
+          const evidence = rangeEvidence(full, 8000, page, sheet, asked);
+          const text = evidence.text;
+          const cut = evidence.cutNote;
+          const coverage = evidence.coverage;
           const note = `Requested context.\n\n[Excel range ${sheet}!${range}]\n${text}${cut}${coverage}`;
           const source = `${sheet}!${range}${cut ? ' · truncated' : ''}`;
           observe(note, source);
@@ -3368,15 +3634,15 @@ async function sendAgentPrompt(prompt, checkpoint = null) {
         }
         // State why nothing was read. Falling through used to report "Observed: SUCCESS",
         // which the model took as a successful but empty read, then refused to guess columns.
-        const reason = !sheet
+        const reason = rangeFailure || (!sheet
           ? `sheet "${envelope.contextRequest.sheet}" is not a usable sheet name`
-          : `range "${envelope.contextRequest.range}" is not a valid A1 range`;
-        observe(`No range was read: ${reason}. Nothing was returned, so this is not a successful read. Request a smaller range and ask again.`);
+          : `range "${envelope.contextRequest.range}" is not a valid A1 range`);
+        observe(`No range was read: ${reason}. Nothing was returned, so this is not a successful read. Omit range to use that sheet's used range. Do not ask the user for a worksheet range.`);
         state.audit.push(AgentCore.audit({ kind: 'blocked', reason: `context request rejected: ${reason}` }));
         guard += 1;
         continue;
       }
-      const checks = usableChecks(envelope.plan);
+      const checks = await resolveCheckRanges(usableChecks(envelope.plan));
       const profile = readFinanceProfile();
       if (checks.length) showAgentStatus(run?.round || 1, 'Reading check inputs · 讀取檢查資料');
       const beforeGrids = await gridsForChecks(checks, 'before');
